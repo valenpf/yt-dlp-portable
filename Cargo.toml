@@ -14,6 +14,9 @@ sha2 = "0.11.3"
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "gzip"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [[bin]]
 name = "YT-DLP-Portable"
 path = "src/main.rs"

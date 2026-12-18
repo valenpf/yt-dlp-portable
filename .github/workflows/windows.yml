@@ -22,6 +22,7 @@ jobs:
           $p = Start-Process target\release\YT-DLP-Portable.exe -ArgumentList '--self-test' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw 'Fallo --self-test' }
           if (!(Test-Path 'target\release\YT-DLP Portable Data\Downloads')) { throw 'Falta Downloads' }
+          if ((Get-Item target\release\YT-DLP-Portable.exe).VersionInfo.ProductName -ne 'YT-DLP Portable') { throw 'Faltan el icono y los datos del exe' }
       - uses: actions/upload-artifact@v4
         with:
           name: YT-DLP-Portable-x64

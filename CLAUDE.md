@@ -20,6 +20,8 @@ Linking needs the MSVC linker (Visual Studio Build Tools, C++ workload). Without
 
 `.cargo/config.toml` links the CRT statically (`+crt-static`), so the EXE needs no Visual C++ runtime. eframe is built with `default-features = false`: any eframe feature the app needs (e.g. `clipboard`) must be listed explicitly in `Cargo.toml`.
 
+`build.rs` embeds `assets/icono.ico` and version info with `rc.exe`, only on MSVC targets. `assets/icono.png` (256 px) is the window/taskbar icon.
+
 ## Architecture
 
 - `ytdlp.rs` is pure logic and holds most tests: parsing `--dump-single-json`, ranking formats, building yt-dlp arguments, parsing progress. Put behavior worth testing here and keep the UI thin.

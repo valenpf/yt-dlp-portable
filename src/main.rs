@@ -29,6 +29,7 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YT-DLP Portable")
+            .with_icon(icon())
             .with_inner_size([780.0, 760.0])
             .with_min_inner_size([680.0, 560.0]),
         ..Default::default()
@@ -42,10 +43,24 @@ fn main() {
     }
 }
 
+/// Ícono de la ventana y la barra de tareas. El del archivo lo pone `build.rs`.
+fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono.png")).unwrap_or_default()
+}
+
 fn fatal(message: &str) {
     rfd::MessageDialog::new()
         .set_title("YT-DLP Portable")
         .set_description(message)
         .set_level(rfd::MessageLevel::Error)
         .show();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_decodes() {
+        let icon = super::icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }
