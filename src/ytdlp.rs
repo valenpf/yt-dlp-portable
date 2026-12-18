@@ -581,6 +581,11 @@ pub fn error_summary(stderr: &str) -> String {
     }
 }
 
+/// Primera línea con texto, sin espacios alrededor.
+pub fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|l| !l.is_empty())
+}
+
 /// Tamaño con coma decimal: "245,3 MB".
 pub fn format_bytes(n: u64) -> String {
     const KB: f64 = 1024.0;
@@ -761,6 +766,12 @@ mod tests {
     fn summarizes_errors() {
         assert_eq!(error_summary("WARNING: x\nERROR: [youtube] abc: Sign in\n"), "[youtube] abc: Sign in");
         assert_eq!(error_summary(""), "yt-dlp no devolvió información.");
+    }
+
+    #[test]
+    fn first_line_cleans_pasted_text() {
+        assert_eq!(first_line("\r\n  https://x.org/a \r\notra"), Some("https://x.org/a"));
+        assert_eq!(first_line(" \n "), None);
     }
 
     #[test]

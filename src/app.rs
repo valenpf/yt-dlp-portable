@@ -300,6 +300,18 @@ impl App {
         self.dialog = Dialog::Installing { rx, status: "Preparando…".into(), progress: None, update };
     }
 
+    /// Reemplaza el enlace por el texto copiado. No analiza: antes se pueden elegir cookies.
+    fn paste_url(&mut self) {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+        match ytdlp::first_line(&text) {
+            Some(line) => {
+                self.url = line.to_string();
+                self.outcome = None;
+            }
+            None => self.outcome = Some(Outcome::Err("No hay ningún texto copiado para pegar.".into())),
+        }
+    }
+
     fn pick_cookie_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Elegí el archivo cookies.txt")
@@ -455,13 +467,20 @@ impl App {
         section(ui, "Enlace", |ui| {
             ui.horizontal(|ui| {
                 let button_width = 110.0;
+                let paste_width = 80.0;
                 let response = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.url)
                         .hint_text("Pegá acá el enlace del video")
-                        .desired_width(ui.available_width() - button_width - 8.0),
+                        .desired_width(ui.available_width() - button_width - paste_width - 16.0),
                 );
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .add_enabled(!busy && !analyzing, egui::Button::new("Pegar").min_size(egui::vec2(paste_width, 0.0)))
+                    .clicked()
+                {
+                    self.paste_url();
+                }
                 let clicked = ui
                     .add_enabled(!busy && !analyzing, egui::Button::new("Analizar").min_size(egui::vec2(button_width, 0.0)))
                     .clicked();
