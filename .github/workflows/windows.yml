@@ -10,6 +10,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Guarda las dependencias compiladas entre runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Probar
         run: cargo test --locked
       - name: Compilar
