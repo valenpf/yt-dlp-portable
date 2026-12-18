@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-const BROWSERS: [&str; 7] = ["Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"];
+const BROWSERS: [&str; 8] = ["Firefox", "Zen", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"];
 const LOG_LIMIT: usize = 200_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +147,13 @@ impl App {
     fn cookies(&self) -> Result<Cookies, String> {
         Ok(match self.cookie_source {
             CookieSource::None => Cookies::None,
+            CookieSource::Browser("Zen") => {
+                let profiles = std::env::var_os("APPDATA")
+                    .map(|d| PathBuf::from(d).join("zen").join("Profiles"))
+                    .filter(|p| p.is_dir())
+                    .ok_or("No se encontraron perfiles de Zen en %APPDATA%\\zen.")?;
+                Cookies::FirefoxProfiles(profiles)
+            }
             CookieSource::Browser(b) => Cookies::Browser(b.into()),
             CookieSource::File => {
                 let path = PathBuf::from(self.cookie_file.trim());
@@ -736,7 +743,7 @@ impl App {
                     ui.label("Solo hacen falta si el sitio pide iniciar sesión (videos privados, con restricción de edad, para miembros, etc.).");
                     ui.add_space(4.0);
                     ui.label(RichText::new("Desde el navegador").strong());
-                    ui.label("Elegí el navegador donde tenés la sesión iniciada. En Windows, Chrome y Edge suelen fallar porque cifran las cookies: si pasa, usá Firefox o un archivo cookies.txt.");
+                    ui.label("Elegí el navegador donde tenés la sesión iniciada. Firefox y Zen funcionan bien. En Windows, Chrome y Edge suelen fallar porque cifran las cookies: si pasa, usá Firefox, Zen o un archivo cookies.txt.");
                     ui.label(RichText::new("Con cookies.txt").strong());
                     ui.label("Iniciá sesión en el sitio, exportá las cookies en formato Netscape con una extensión y elegí el archivo. Para Chrome usá «Get cookies.txt LOCALLY» (no la extensión vieja «Get cookies.txt», que fue reportada como malware). Para Firefox, «cookies.txt».");
                     ui.label(RichText::new("El archivo da acceso a tu sesión: no lo compartas ni lo subas a ningún lado. La app no lo copia ni lo recuerda.").color(ui.visuals().warn_fg_color));

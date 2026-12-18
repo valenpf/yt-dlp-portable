@@ -347,6 +347,9 @@ pub fn unique_labels<T>(items: &[T], label: impl Fn(&T) -> String, id: impl Fn(&
 pub enum Cookies {
     None,
     Browser(String),
+    /// Navegadores basados en Firefox (Zen, etc.): yt-dlp toma el
+    /// `cookies.sqlite` más reciente dentro de esta carpeta de perfiles.
+    FirefoxProfiles(PathBuf),
     File(PathBuf),
 }
 
@@ -389,6 +392,9 @@ fn common_args(env: &Env, for_download: bool) -> Vec<String> {
     match env.cookies {
         Cookies::None => {}
         Cookies::Browser(b) => push(&mut a, &["--cookies-from-browser", &b.to_lowercase()]),
+        Cookies::FirefoxProfiles(dir) => {
+            push(&mut a, &["--cookies-from-browser", &format!("firefox:{}", dir.display())])
+        }
         Cookies::File(p) => push(&mut a, &["--cookies", &p.display().to_string()]),
     }
     a
@@ -691,6 +697,13 @@ mod tests {
         let a = analysis_args(&env(&cookies), "https://x.org");
         assert!(!a.iter().any(|s| s == "--ffmpeg-location" || s.starts_with("--cookies")));
         assert!(a.contains(&"--dump-single-json".to_string()));
+    }
+
+    #[test]
+    fn firefox_based_browsers_pass_profile_folder() {
+        let cookies = Cookies::FirefoxProfiles(PathBuf::from(r"C:\Users\x\AppData\Roaming\zen\Profiles"));
+        let a = analysis_args(&env(&cookies), "https://x.org");
+        assert!(a.windows(2).any(|w| w == ["--cookies-from-browser", r"firefox:C:\Users\x\AppData\Roaming\zen\Profiles"]));
     }
 
     #[test]
