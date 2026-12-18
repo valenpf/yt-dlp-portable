@@ -30,13 +30,13 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_title("YT-DLP Portable")
             .with_inner_size([780.0, 760.0])
-            .with_min_inner_size([640.0, 560.0]),
+            .with_min_inner_size([680.0, 560.0]),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
         "YT-DLP Portable",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc, data_dir)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, data_dir)))),
     ) {
         fatal(&format!("No se pudo abrir la ventana: {e}"));
     }

@@ -101,8 +101,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf) -> Self {
-        configure_style(&cc.egui_ctx);
+    pub fn new(ctx: &egui::Context, data_dir: PathBuf) -> Self {
+        configure_style(ctx);
         let settings_path = data_dir.join("settings.json");
         let s = Settings::load(&settings_path);
         let out_dir = s
@@ -501,22 +501,22 @@ impl App {
                             }
                             ui.selectable_value(&mut self.cookie_source, CookieSource::File, CookieSource::File.label());
                         });
-                    if self.cookie_source == CookieSource::File {
-                        if ui.button("Elegir archivo…").clicked() {
-                            self.pick_cookie_file();
-                        }
-                        let name = Path::new(&self.cookie_file)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "ninguno".into());
-                        ui.label(RichText::new(name).weak());
-                    }
                 });
                 if ui.link("¿Cuándo hacen falta?").clicked() {
                     self.dialog = Dialog::CookieHelp;
                 }
             });
             if self.cookie_source == CookieSource::File {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy, egui::Button::new("Elegir archivo…")).clicked() {
+                        self.pick_cookie_file();
+                    }
+                    let name = Path::new(&self.cookie_file)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Ningún archivo elegido".into());
+                    ui.add(egui::Label::new(RichText::new(name).weak()).truncate());
+                });
                 if let Some(w) = &self.cookie_warning {
                     ui.label(RichText::new(w).color(warn_color));
                 }
@@ -713,6 +713,18 @@ impl App {
         });
     }
 
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // `set_max_width` también agranda: sin el mínimo, el contenido se sale de la ventana.
+                ui.set_max_width(ui.available_width().min(MAX_CONTENT_WIDTH));
+                self.main_ui(ui);
+            });
+        });
+        self.dialogs(&ctx);
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
         let mut action = None;
         let modal = |ui_fn: &mut dyn FnMut(&mut egui::Ui)| {
@@ -825,13 +837,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(900.0);
-                self.main_ui(ui);
-            });
-        });
-        self.dialogs(&ctx);
+        self.draw(ui);
         if self.download.is_some() || matches!(self.analysis, Analysis::Running(_)) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -844,6 +850,7 @@ impl eframe::App for App {
 }
 
 const COMBO_WIDTH: f32 = 420.0;
+const MAX_CONTENT_WIDTH: f32 = 900.0;
 
 fn configure_style(ctx: &egui::Context) {
     use egui::{FontId, TextStyle};
@@ -967,4 +974,113 @@ fn is_valid_url(url: &str) -> bool {
     (url.starts_with("http://") || url.starts_with("https://"))
         && url.len() > 8
         && !url.chars().any(char::is_whitespace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INFO: &str = r#"{"title": "Un título bastante largo para comprobar que se parte en varias líneas y no empuja los botones fuera de la ventana", "uploader": "Canal", "duration": 754,
+        "formats": [
+            {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 129.5, "ext": "m4a", "filesize": 12000000},
+            {"format_id": "399", "vcodec": "av01.0.09M.08", "acodec": "none", "height": 1080, "fps": 60, "ext": "mp4", "filesize": 187700000},
+            {"format_id": "299", "vcodec": "avc1.64002a", "acodec": "none", "height": 1080, "fps": 60, "ext": "mp4", "filesize": 351400000}
+        ]}"#;
+
+    fn ready() -> Analysis {
+        let info = ytdlp::parse_info(INFO).unwrap();
+        Analysis::Ready(Box::new(Ready {
+            video_labels: ytdlp::unique_labels(&info.video, ytdlp::video_label, |f| &f.id),
+            audio_labels: ytdlp::unique_labels(&info.audio, ytdlp::audio_label, |f| &f.id),
+            info,
+        }))
+    }
+
+    fn downloading() -> Download {
+        Download {
+            running: Running { pid: 0, events: mpsc::channel().1 },
+            progress: Some(0.45),
+            detail: "45% · 3,2 MB/s · quedan 0:42".into(),
+            stage: None,
+            streams: 1,
+            cancelled: false,
+        }
+    }
+
+    /// Estados representativos de la ventana.
+    fn scenes() -> Vec<(&'static str, fn(&mut App))> {
+        vec![
+            ("inicio", |_| {}),
+            ("faltan", |a| a.missing = vec!["yt-dlp", "FFmpeg", "ffprobe", "Deno"]),
+            ("cookies", |a| {
+                a.cookie_source = CookieSource::File;
+                a.cookie_file = format!("C:\\x\\{}.txt", "cookies_exportadas_".repeat(12));
+                a.cookie_warning = Some("El archivo no parece estar en formato Netscape; yt-dlp podría rechazarlo.".into());
+            }),
+            ("video", |a| a.analysis = ready()),
+            ("recodificar", |a| {
+                a.analysis = ready();
+                a.container = Container::Webm;
+                a.video_choice = Some("299".into());
+            }),
+            ("audio", |a| {
+                a.analysis = ready();
+                a.mode = Mode::Audio;
+            }),
+            ("descargando", |a| {
+                a.analysis = ready();
+                a.download = Some(downloading());
+            }),
+            ("instalar", |a| a.dialog = Dialog::AskInstall { update: false }),
+            ("ayuda", |a| a.dialog = Dialog::CookieHelp),
+        ]
+    }
+
+    fn render(setup: fn(&mut App), width: f32, height: f32) -> (egui::Context, egui::FullOutput) {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, PathBuf::from(r"C:\Users\Alguien\Documents\YT-DLP Portable Data"));
+        app.missing.clear();
+        app.dialog = Dialog::None;
+        setup(&mut app);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+            ..Default::default()
+        };
+        // Varios cuadros: egui ajusta tamaños y posiciones después del primero.
+        for i in 0..8 {
+            let mut raw = input();
+            raw.time = Some(i as f64);
+            let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
+            out.textures_delta.clear(); // No hay pantalla que las use.
+            if i == 7 {
+                return (ctx, out);
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn nothing_is_cut_off() {
+        for (name, setup) in scenes() {
+            for width in [680.0, 780.0, 1400.0] {
+                let (_, out) = render(setup, width, 760.0);
+                let mut texts = 0;
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(t) = &clipped.shape {
+                        if t.galley.text().trim().is_empty() {
+                            continue;
+                        }
+                        let r = t.visual_bounding_rect();
+                        texts += 1;
+                        assert!(
+                            r.left() >= 0.0 && r.right() <= width && r.right() <= clipped.clip_rect.right() + 1.0,
+                            "«{}» se corta en la escena {name} a {width} px: {r:?}",
+                            t.galley.text()
+                        );
+                    }
+                }
+                assert!(texts > 5, "la escena {name} no dibujó nada");
+            }
+        }
+    }
 }
