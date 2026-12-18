@@ -25,14 +25,16 @@ Linking needs the MSVC linker (Visual Studio Build Tools, C++ workload). Without
 ## Architecture
 
 - `ytdlp.rs` is pure logic and holds most tests: parsing `--dump-single-json`, ranking formats, building yt-dlp arguments, parsing progress. Put behavior worth testing here and keep the UI thin.
-- `settings.rs` covers the portable data dir (`YT-DLP Portable Data` next to the EXE) and `settings.json`. The file only stores paths relative to the data dir, never cookies or external folders.
-- `tools.rs` downloads yt-dlp, Deno and FFmpeg/ffprobe from GitHub releases and checks each against the API's `sha256:` digest. It replaces tools only after all three verify. It uses ureq on native-tls/SChannel, deliberately not rustls, to avoid building aws-lc in C.
+- `settings.rs` covers the portable data dir (`YT-DLP Portable Data` next to the EXE) and `settings.json`. The download folder is stored relative when it is inside the data dir and absolute otherwise (ignored if it no longer exists). Cookies are never stored.
+- `tools.rs` downloads yt-dlp, Deno and FFmpeg/ffprobe from GitHub releases and checks each against the API's `sha256:` digest. It replaces tools only after everything verifies. "Actualizar y reintentar" updates only yt-dlp. It uses ureq on native-tls/SChannel, deliberately not rustls, to avoid building aws-lc in C.
 - `runner.rs` spawns tools with `CREATE_NO_WINDOW`, streams stdout/stderr lines over `mpsc`, and cancels with `taskkill /T /F` so ffmpeg children die too.
 - `app.rs` is the UI. Background work (analysis, download, tool install) runs on threads that send results over channels and call `ctx.request_repaint()`. `App::poll` drains them each frame.
 
 Design rules:
 
 - **"Mejor calidad" uses our own ranking** (`best_video`/`best_audio`) rather than yt-dlp's selector, so the UI can warn before a re-encode. Video ranking follows yt-dlp's default sort: resolution, fps, HDR, then codec (`codec_rank`: AV1 > VP9 > H.265 > H.264), and bitrate only last. Bitrate is not comparable across codecs. Compatibility with the chosen container comes first.
+- **"Recomendada" is the default** (`recommended_video`): up to 1080p, H.264 when available, for playback anywhere.
+- **yt-dlp errors go through `explain_error`**, which says in Spanish what to do; the original goes to the log. Unknown errors offer updating yt-dlp.
 - **Video is remuxed (`--remux-video`) unless `Target::needs_recode()`.** In that case it merges to MKV and uses `--recode-video`.
 - **The URL always goes after `--`.** Progress comes from a custom `--progress-template` prefixed `[progreso] `.
 - **Zen browser cookies** go through yt-dlp's Firefox support: `--cookies-from-browser firefox:%APPDATA%\zen\Profiles`.

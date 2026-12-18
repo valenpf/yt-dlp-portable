@@ -4,7 +4,7 @@ use crate::runner::{self, ProcEvent, Running};
 use crate::settings::{self, Settings};
 use crate::tools::{self, InstallEvent, ToolPaths};
 use crate::ytdlp::{
-    self, AudioFormat, AudioOut, Container, Cookies, MediaInfo, Mode, Target, VideoFormat,
+    self, AudioFormat, AudioOut, Container, Cookies, MediaInfo, Mode, Problem, Target, VideoFormat,
 };
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
@@ -31,6 +31,15 @@ impl CookieSource {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Quality {
+    /// En video, compatible y hasta 1080p; en audio, la mejor.
+    #[default]
+    Recommended,
+    Best,
+    Format(String),
+}
+
 struct Ready {
     info: MediaInfo,
     video_labels: Vec<String>,
@@ -39,9 +48,9 @@ struct Ready {
 
 enum Analysis {
     Idle,
-    Running(Receiver<Result<MediaInfo, String>>),
+    Running(Receiver<Result<MediaInfo, Problem>>),
     Ready(Box<Ready>),
-    Failed(String),
+    Failed(Problem),
 }
 
 struct Download {
@@ -55,13 +64,21 @@ struct Download {
 
 enum Outcome {
     Ok(String),
-    Err(String),
+    Err(Problem),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Install {
+    First,
+    Update,
+    /// Actualiza y repite lo que falló.
+    Retry,
 }
 
 enum Dialog {
     None,
-    AskInstall { update: bool },
-    Installing { rx: Receiver<InstallEvent>, status: String, progress: Option<f32>, update: bool },
+    AskInstall(Install),
+    Installing { rx: Receiver<InstallEvent>, status: String, progress: Option<f32>, kind: Install },
     CookieHelp,
     ConfirmClose,
     Message { title: &'static str, text: String },
@@ -69,7 +86,7 @@ enum Dialog {
 
 enum DialogAction {
     Close,
-    StartInstall(bool),
+    StartInstall(Install),
     Quit,
 }
 
@@ -89,8 +106,8 @@ pub struct App {
     mode: Mode,
     container: Container,
     audio_output: AudioOut,
-    video_choice: Option<String>,
-    audio_choice: Option<String>,
+    video_choice: Quality,
+    audio_choice: Quality,
     out_dir: String,
 
     download: Option<Download>,
@@ -108,12 +125,12 @@ impl App {
         let out_dir = s
             .output
             .as_deref()
-            .and_then(|rel| settings::resolve_inside(&data_dir, rel))
+            .and_then(|rel| settings::resolve_output(&data_dir, rel))
             .unwrap_or_else(|| data_dir.join("Downloads"));
         let tools = ToolPaths::new(&data_dir);
         let missing = tools.missing();
         Self {
-            dialog: if missing.is_empty() { Dialog::None } else { Dialog::AskInstall { update: false } },
+            dialog: if missing.is_empty() { Dialog::None } else { Dialog::AskInstall(Install::First) },
             missing,
             tools,
             settings_path,
@@ -126,8 +143,8 @@ impl App {
             mode: s.mode,
             container: s.container,
             audio_output: s.audio_output,
-            video_choice: None,
-            audio_choice: None,
+            video_choice: if s.best_quality { Quality::Best } else { Quality::Recommended },
+            audio_choice: Quality::default(),
             out_dir: out_dir.display().to_string(),
             download: None,
             outcome: None,
@@ -174,10 +191,12 @@ impl App {
     }
 
     fn save_settings(&self) {
-        let output = settings::relative_inside(&self.data_dir, Path::new(self.out_dir.trim()))
-            .map(|p| p.display().to_string());
+        let out_dir = Path::new(self.out_dir.trim());
+        let output = (!out_dir.as_os_str().is_empty())
+            .then(|| settings::relative_inside(&self.data_dir, out_dir).unwrap_or_else(|| out_dir.into()));
         let _ = Settings {
-            output,
+            output: output.map(|p| p.display().to_string()),
+            best_quality: self.video_choice == Quality::Best,
             mode: self.mode,
             container: self.container,
             audio_output: self.audio_output,
@@ -206,13 +225,13 @@ impl App {
             return;
         }
         if !self.tools.yt_dlp.is_file() {
-            self.analysis = Analysis::Failed("Falta yt-dlp. Usá «Actualizar herramientas».".into());
+            self.analysis = Analysis::Failed(missing_tools());
             return;
         }
         let cookies = match self.cookies() {
             Ok(c) => c,
             Err(e) => {
-                self.analysis = Analysis::Failed(e);
+                self.analysis = Analysis::Failed(e.into());
                 return;
             }
         };
@@ -222,12 +241,12 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = runner::capture(&exe, &args, &cwd, &envs)
-                .map_err(|e| format!("No se pudo ejecutar yt-dlp: {e}"))
+                .map_err(|e| format!("No se pudo ejecutar yt-dlp: {e}").into())
                 .and_then(|out| {
                     if out.success && !out.stdout.trim().is_empty() {
-                        ytdlp::parse_info(&out.stdout)
+                        ytdlp::parse_info(&out.stdout).map_err(Problem::from)
                     } else {
-                        Err(ytdlp::error_summary(&out.stderr))
+                        Err(ytdlp::explain_error(&ytdlp::error_summary(&out.stderr)))
                     }
                 });
             let _ = tx.send(result);
@@ -239,12 +258,12 @@ impl App {
     fn start_download(&mut self, ctx: &egui::Context) {
         let Analysis::Ready(ready) = &self.analysis else { return };
         let out_dir = PathBuf::from(self.out_dir.trim());
-        let check = || -> Result<Vec<String>, String> {
+        let check = || -> Result<Vec<String>, Problem> {
             if self.out_dir.trim().is_empty() {
                 return Err("Elegí una carpeta de destino.".into());
             }
             if !self.tools.yt_dlp.is_file() || !self.tools.ffmpeg.is_file() {
-                return Err("Faltan herramientas. Usá «Actualizar herramientas».".into());
+                return Err(missing_tools());
             }
             std::fs::create_dir_all(&out_dir).map_err(|e| format!("No se pudo usar la carpeta: {e}"))?;
             let cookies = self.cookies()?;
@@ -275,7 +294,7 @@ impl App {
                 });
                 self.save_settings();
             }
-            Err(e) => self.outcome = Some(Outcome::Err(format!("No se pudo ejecutar yt-dlp: {e}"))),
+            Err(e) => self.outcome = Some(Outcome::Err(format!("No se pudo ejecutar yt-dlp: {e}").into())),
         }
     }
 
@@ -286,7 +305,9 @@ impl App {
         }
     }
 
-    fn start_install(&mut self, ctx: &egui::Context, update: bool) {
+    fn start_install(&mut self, ctx: &egui::Context, kind: Install) {
+        // FFmpeg pesa mucho y casi nunca es lo que falla.
+        let only_yt_dlp = kind == Install::Retry && self.tools.missing().is_empty();
         let (tx, rx) = mpsc::channel();
         let (tools, data_dir, ctx) = (self.tools.clone(), self.data_dir.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -294,19 +315,19 @@ impl App {
                 let _ = tx.send(event);
                 ctx.request_repaint();
             };
-            let result = tools::install(&tools, &data_dir, &report);
+            let result = tools::install(&tools, &data_dir, only_yt_dlp, &report);
             report(InstallEvent::Done(result));
         });
-        self.dialog = Dialog::Installing { rx, status: "Preparando…".into(), progress: None, update };
+        self.dialog = Dialog::Installing { rx, status: "Preparando…".into(), progress: None, kind };
     }
 
-    /// Reemplaza el enlace por el texto copiado. No analiza: antes se pueden elegir cookies.
-    fn paste_url(&mut self) {
+    /// Reemplaza el enlace por el texto copiado y lo busca.
+    fn paste_url(&mut self, ctx: &egui::Context) {
         let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
         match ytdlp::first_line(&text) {
             Some(line) => {
                 self.url = line.to_string();
-                self.outcome = None;
+                self.start_analysis(ctx);
             }
             None => self.outcome = Some(Outcome::Err("No hay ningún texto copiado para pegar.".into())),
         }
@@ -338,13 +359,20 @@ impl App {
                 Ok(Ok(info)) => {
                     let video_labels = ytdlp::unique_labels(&info.video, ytdlp::video_label, |f| &f.id);
                     let audio_labels = ytdlp::unique_labels(&info.audio, ytdlp::audio_label, |f| &f.id);
-                    self.video_choice = None;
-                    self.audio_choice = None;
+                    // Los formatos puntuales son de cada video; la preferencia se mantiene.
+                    for choice in [&mut self.video_choice, &mut self.audio_choice] {
+                        if matches!(choice, Quality::Format(_)) {
+                            *choice = Quality::Recommended;
+                        }
+                    }
                     self.analysis = Analysis::Ready(Box::new(Ready { info, video_labels, audio_labels }));
                 }
-                Ok(Err(e)) => self.analysis = Analysis::Failed(e),
+                Ok(Err(e)) => {
+                    self.append_log(&e.detail);
+                    self.analysis = Analysis::Failed(e);
+                }
                 Err(TryRecvError::Disconnected) => {
-                    self.analysis = Analysis::Failed("El análisis se interrumpió.".into())
+                    self.analysis = Analysis::Failed("La búsqueda se interrumpió.".into())
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -399,34 +427,37 @@ impl App {
                 Outcome::Ok("Descarga completa.".into())
             } else {
                 let last = self.log.lines().rev().find_map(|l| l.strip_prefix("ERROR:")).map(str::trim);
-                Outcome::Err(match last {
-                    Some(e) => format!("La descarga falló: {e}"),
-                    None => "La descarga falló. Mirá el registro.".into(),
-                })
+                Outcome::Err(ytdlp::explain_error(last.unwrap_or_default()))
             });
             self.save_settings();
         }
 
         let mut finished = None;
-        if let Dialog::Installing { rx, status, progress, update } = &mut self.dialog {
+        if let Dialog::Installing { rx, status, progress, kind } = &mut self.dialog {
             while let Ok(event) = rx.try_recv() {
                 match event {
                     InstallEvent::Status(s) => *status = s,
                     InstallEvent::Progress(p) => *progress = p,
-                    InstallEvent::Done(r) => finished = Some((r, *update)),
+                    InstallEvent::Done(r) => finished = Some((r, *kind)),
                 }
             }
         }
-        if let Some((result, update)) = finished {
+        if let Some((result, kind)) = finished {
             self.missing = self.tools.missing();
+            let retry = result.is_ok() && kind == Install::Retry;
             self.dialog = match result {
-                Ok(()) if update => Dialog::Message {
+                Ok(()) if kind == Install::Update => Dialog::Message {
                     title: "Herramientas actualizadas",
                     text: "Se instalaron las versiones actuales de yt-dlp, FFmpeg y Deno.".into(),
                 },
                 Ok(()) => Dialog::None,
                 Err(text) => Dialog::Message { title: "No se pudieron preparar las herramientas", text },
             };
+            if retry && matches!(self.analysis, Analysis::Ready(_)) {
+                self.start_download(ctx);
+            } else if retry {
+                self.start_analysis(ctx);
+            }
         }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -448,16 +479,15 @@ impl App {
         let ok_color = if ui.visuals().dark_mode { Color32::from_rgb(110, 200, 130) } else { Color32::from_rgb(30, 130, 60) };
         let err_color = ui.visuals().error_fg_color;
         let warn_color = ui.visuals().warn_fg_color;
+        let mut retry = false;
 
         ui.horizontal(|ui| {
             ui.heading("YT-DLP Portable");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!busy, egui::Button::new("Actualizar herramientas")).clicked() {
-                    self.dialog = Dialog::AskInstall { update: true };
-                }
-                if self.missing.is_empty() {
-                    ui.label(RichText::new("Herramientas listas").color(ok_color));
-                } else {
+                if !self.missing.is_empty() {
+                    if ui.add_enabled(!busy, egui::Button::new("Instalar lo que falta")).clicked() {
+                        self.dialog = Dialog::AskInstall(Install::First);
+                    }
                     ui.label(RichText::new(format!("Faltan: {}", self.missing.join(", "))).color(err_color));
                 }
             });
@@ -475,19 +505,191 @@ impl App {
                         .desired_width(ui.available_width() - button_width - paste_width - 16.0),
                 );
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let pasted = response.changed()
+                    && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
                 if ui
                     .add_enabled(!busy && !analyzing, egui::Button::new("Pegar").min_size(egui::vec2(paste_width, 0.0)))
                     .clicked()
                 {
-                    self.paste_url();
+                    self.paste_url(&ctx);
                 }
                 let clicked = ui
-                    .add_enabled(!busy && !analyzing, egui::Button::new("Analizar").min_size(egui::vec2(button_width, 0.0)))
+                    .add_enabled(!busy && !analyzing, egui::Button::new("Buscar").min_size(egui::vec2(button_width, 0.0)))
                     .clicked();
-                if (clicked || enter) && !busy && !analyzing {
+                if (clicked || enter || pasted) && !busy && !analyzing {
                     self.start_analysis(&ctx);
                 }
             });
+            match &self.analysis {
+                Analysis::Idle => {}
+                Analysis::Running(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Buscando el video…");
+                    });
+                }
+                Analysis::Failed(e) => {
+                    retry |= problem_ui(ui, e);
+                }
+                Analysis::Ready(r) => {
+                    ui.separator();
+                    ui.label(RichText::new(&r.info.title).strong().size(16.0));
+                    let mut meta = Vec::new();
+                    if let Some(u) = &r.info.uploader {
+                        meta.push(u.clone());
+                    }
+                    if let Some(d) = r.info.duration {
+                        meta.push(ytdlp::format_duration(d));
+                    }
+                    if !meta.is_empty() {
+                        ui.label(RichText::new(meta.join(" · ")).weak());
+                    }
+                }
+            }
+        });
+
+        if let Analysis::Ready(ready) = &self.analysis {
+            let info = &ready.info;
+            section(ui, "Qué descargar", |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.mode, Mode::Video, "Video con audio");
+                        ui.selectable_value(&mut self.mode, Mode::Audio, "Solo audio");
+                    });
+                    egui::Grid::new("opciones").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label("Calidad");
+                        match self.mode {
+                            Mode::Video => {
+                                let name = |f: Option<&VideoFormat>| f.map(|f| format!(" ({})", ytdlp::short_video(f))).unwrap_or_default();
+                                let presets = [
+                                    (Quality::Recommended, format!("Recomendada{}", name(ytdlp::recommended_video(&info.video, self.container)))),
+                                    (Quality::Best, format!("Mejor calidad{}", name(ytdlp::best_video(&info.video, self.container)))),
+                                ];
+                                quality_combo(ui, "calidad_video", &mut self.video_choice, &presets, &info.video, &ready.video_labels, |f| &f.id);
+                            }
+                            Mode::Audio => {
+                                let best = ytdlp::best_audio(&info.audio, self.audio_output);
+                                let name = best.map(|f| format!(" ({})", ytdlp::short_audio(f))).unwrap_or_default();
+                                let presets = [(Quality::Recommended, format!("Mejor calidad{name}"))];
+                                quality_combo(ui, "calidad_audio", &mut self.audio_choice, &presets, &info.audio, &ready.audio_labels, |f| &f.id);
+                            }
+                        }
+                        ui.end_row();
+
+                        ui.label("Formato");
+                        match self.mode {
+                            Mode::Video => {
+                                egui::ComboBox::from_id_salt("contenedor")
+                                    .width(COMBO_WIDTH)
+                                    .selected_text(self.container.label())
+                                    .show_ui(ui, |ui| {
+                                        for c in Container::ALL {
+                                            ui.selectable_value(&mut self.container, c, c.label());
+                                        }
+                                    });
+                            }
+                            Mode::Audio => {
+                                egui::ComboBox::from_id_salt("salida_audio")
+                                    .width(COMBO_WIDTH)
+                                    .selected_text(self.audio_output.label())
+                                    .show_ui(ui, |ui| {
+                                        for o in AudioOut::ALL {
+                                            ui.selectable_value(&mut self.audio_output, o, o.label());
+                                        }
+                                    });
+                            }
+                        }
+                        ui.end_row();
+                    });
+
+                    let t = target(self.mode, info, &self.video_choice, &self.audio_choice, self.container, self.audio_output);
+                    if let (hint, true) = hint_for(&t, info) {
+                        ui.label(RichText::new(hint).color(warn_color));
+                    }
+                });
+            });
+        }
+
+        section(ui, "Guardar en", |ui| {
+            ui.horizontal(|ui| {
+                let response = ui.add_enabled(
+                    !busy,
+                    egui::TextEdit::singleline(&mut self.out_dir).desired_width(ui.available_width() - 190.0),
+                );
+                if response.lost_focus() {
+                    self.save_settings();
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Elegir…")).clicked() {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_title("Elegí la carpeta de descargas")
+                        .set_directory(self.out_dir.trim())
+                        .pick_folder()
+                    {
+                        self.out_dir = dir.display().to_string();
+                        self.save_settings();
+                    }
+                }
+                if ui.button("Abrir").clicked() {
+                    let dir = self.out_dir.trim().to_string();
+                    if std::fs::create_dir_all(&dir).is_ok() {
+                        runner::open(&dir);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        let can_download = matches!(self.analysis, Analysis::Ready(_)) && !busy;
+        ui.horizontal(|ui| {
+            if busy {
+                if ui.add(egui::Button::new("Cancelar").min_size(egui::vec2(160.0, 38.0))).clicked() {
+                    self.cancel_download();
+                }
+            } else {
+                let accent = ui.visuals().selection.bg_fill;
+                let button = egui::Button::new(RichText::new("Descargar").strong().size(17.0).color(Color32::WHITE))
+                    .fill(accent)
+                    .min_size(egui::vec2(200.0, 38.0));
+                if ui.add_enabled(can_download, button).clicked() {
+                    self.start_download(&ctx);
+                }
+                if !can_download && !analyzing {
+                    let next = if self.url.trim().is_empty() { "Primero pegá un enlace." } else { "Ahora tocá «Buscar»." };
+                    ui.label(RichText::new(next).weak());
+                }
+            }
+        });
+
+        if let Some(d) = &self.download {
+            let text = match d.stage {
+                Some(stage) => stage.to_string(),
+                None if d.streams > 1 => format!("Pista {} · {}", d.streams, d.detail),
+                None => d.detail.clone(),
+            };
+            let bar = match (d.stage, d.progress) {
+                (None, Some(p)) => egui::ProgressBar::new(p),
+                _ => egui::ProgressBar::new(0.0).animate(true),
+            };
+            ui.add(bar.text(text).desired_height(24.0));
+        }
+        match &self.outcome {
+            Some(Outcome::Ok(m)) => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(m).color(ok_color).strong());
+                    if ui.button("Abrir carpeta").clicked() {
+                        runner::open(self.out_dir.trim());
+                    }
+                });
+            }
+            Some(Outcome::Err(e)) => {
+                retry |= problem_ui(ui, e);
+            }
+            None => {}
+        }
+
+        ui.add_space(6.0);
+        // Abiertas en las pruebas para comprobar que tampoco se cortan.
+        egui::CollapsingHeader::new("Opciones avanzadas").default_open(cfg!(test)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Cookies");
                 ui.add_enabled_ui(!busy, |ui| {
@@ -521,183 +723,16 @@ impl App {
                     ui.label(RichText::new(w).color(warn_color));
                 }
             }
-
-            match &self.analysis {
-                Analysis::Idle => {}
-                Analysis::Running(_) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Analizando el enlace…");
-                    });
-                }
-                Analysis::Failed(e) => {
-                    ui.label(RichText::new(e).color(err_color));
-                }
-                Analysis::Ready(r) => {
-                    ui.separator();
-                    ui.label(RichText::new(&r.info.title).strong().size(16.0));
-                    let mut meta = Vec::new();
-                    if let Some(u) = &r.info.uploader {
-                        meta.push(u.clone());
-                    }
-                    if let Some(d) = r.info.duration {
-                        meta.push(ytdlp::format_duration(d));
-                    }
-                    if !meta.is_empty() {
-                        ui.label(RichText::new(meta.join(" · ")).weak());
-                    }
-                }
-            }
-        });
-
-        if let Analysis::Ready(ready) = &self.analysis {
-            let info = &ready.info;
-            section(ui, "Qué descargar", |ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.mode, Mode::Video, "Video con audio");
-                        ui.selectable_value(&mut self.mode, Mode::Audio, "Solo audio");
-                    });
-                    egui::Grid::new("opciones").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                        ui.label("Calidad");
-                        match self.mode {
-                            Mode::Video => quality_combo(
-                                ui,
-                                "calidad_video",
-                                &mut self.video_choice,
-                                &info.video,
-                                &ready.video_labels,
-                                ytdlp::best_video(&info.video, self.container).map(ytdlp::short_video),
-                                |f| &f.id,
-                            ),
-                            Mode::Audio => quality_combo(
-                                ui,
-                                "calidad_audio",
-                                &mut self.audio_choice,
-                                &info.audio,
-                                &ready.audio_labels,
-                                ytdlp::best_audio(&info.audio, self.audio_output).map(ytdlp::short_audio),
-                                |f| &f.id,
-                            ),
-                        }
-                        ui.end_row();
-
-                        ui.label("Formato");
-                        match self.mode {
-                            Mode::Video => {
-                                egui::ComboBox::from_id_salt("contenedor")
-                                    .width(COMBO_WIDTH)
-                                    .selected_text(self.container.label())
-                                    .show_ui(ui, |ui| {
-                                        for c in Container::ALL {
-                                            ui.selectable_value(&mut self.container, c, c.label());
-                                        }
-                                    });
-                            }
-                            Mode::Audio => {
-                                egui::ComboBox::from_id_salt("salida_audio")
-                                    .width(COMBO_WIDTH)
-                                    .selected_text(self.audio_output.label())
-                                    .show_ui(ui, |ui| {
-                                        for o in AudioOut::ALL {
-                                            ui.selectable_value(&mut self.audio_output, o, o.label());
-                                        }
-                                    });
-                            }
-                        }
-                        ui.end_row();
-                    });
-
-                    let t = target(self.mode, info, &self.video_choice, &self.audio_choice, self.container, self.audio_output);
-                    let (hint, warn) = hint_for(&t, info);
-                    ui.label(if warn { RichText::new(hint).color(warn_color) } else { RichText::new(hint).weak() });
-                });
-            });
-        }
-
-        section(ui, "Guardar en", |ui| {
-            ui.horizontal(|ui| {
-                let response = ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut self.out_dir).desired_width(ui.available_width() - 190.0),
-                );
-                if response.lost_focus() {
-                    self.save_settings();
-                }
-                if ui.add_enabled(!busy, egui::Button::new("Elegir…")).clicked() {
-                    if let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Elegí la carpeta de descargas")
-                        .set_directory(self.out_dir.trim())
-                        .pick_folder()
-                    {
-                        self.out_dir = dir.display().to_string();
-                        self.save_settings();
-                    }
-                }
-                if ui.button("Abrir").clicked() {
-                    let dir = self.out_dir.trim().to_string();
-                    if std::fs::create_dir_all(&dir).is_ok() {
-                        runner::open(&dir);
-                    }
-                }
-            });
             if let Analysis::Ready(ready) = &self.analysis {
                 let t = target(self.mode, &ready.info, &self.video_choice, &self.audio_choice, self.container, self.audio_output);
-                let ext = t.final_ext().map(|e| format!(".{e}")).unwrap_or_else(|| "la de la fuente".into());
-                ui.label(RichText::new(format!("Extensión final: {ext}")).weak());
-            }
-        });
-
-        ui.add_space(4.0);
-        let can_download = matches!(self.analysis, Analysis::Ready(_)) && !busy;
-        ui.horizontal(|ui| {
-            if busy {
-                if ui.add(egui::Button::new("Cancelar").min_size(egui::vec2(160.0, 38.0))).clicked() {
-                    self.cancel_download();
-                }
-            } else {
-                let accent = ui.visuals().selection.bg_fill;
-                let button = egui::Button::new(RichText::new("Descargar").strong().size(17.0).color(Color32::WHITE))
-                    .fill(accent)
-                    .min_size(egui::vec2(200.0, 38.0));
-                if ui.add_enabled(can_download, button).clicked() {
-                    self.start_download(&ctx);
-                }
-                if !can_download && !analyzing {
-                    ui.label(RichText::new("Primero analizá un enlace.").weak());
+                if let (hint, false) = hint_for(&t, &ready.info) {
+                    ui.label(RichText::new(hint).weak());
                 }
             }
-        });
-
-        if let Some(d) = &self.download {
-            let text = match d.stage {
-                Some(stage) => stage.to_string(),
-                None if d.streams > 1 => format!("Pista {} · {}", d.streams, d.detail),
-                None => d.detail.clone(),
-            };
-            let bar = match (d.stage, d.progress) {
-                (None, Some(p)) => egui::ProgressBar::new(p),
-                _ => egui::ProgressBar::new(0.0).animate(true),
-            };
-            ui.add(bar.text(text).desired_height(24.0));
-        }
-        match &self.outcome {
-            Some(Outcome::Ok(m)) => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(m).color(ok_color).strong());
-                    if ui.button("Abrir carpeta").clicked() {
-                        runner::open(self.out_dir.trim());
-                    }
-                });
+            if ui.add_enabled(!busy, egui::Button::new("Actualizar herramientas")).clicked() {
+                self.dialog = Dialog::AskInstall(Install::Update);
             }
-            Some(Outcome::Err(m)) => {
-                ui.label(RichText::new(m).color(err_color));
-            }
-            None => {}
-        }
-
-        ui.add_space(6.0);
-        egui::CollapsingHeader::new("Registro de yt-dlp").show(ui, |ui| {
+            ui.label("Registro de yt-dlp");
             egui::ScrollArea::vertical()
                 .id_salt("registro")
                 .max_height(220.0)
@@ -711,6 +746,10 @@ impl App {
                     );
                 });
         });
+
+        if retry {
+            self.start_install(&ctx, Install::Retry);
+        }
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
@@ -735,8 +774,9 @@ impl App {
         };
         match &self.dialog {
             Dialog::None => {}
-            Dialog::AskInstall { update } => {
-                let update = *update;
+            Dialog::AskInstall(kind) => {
+                let kind = *kind;
+                let update = kind == Install::Update;
                 modal(&mut |ui| {
                     ui.heading(if update { "Actualizar herramientas" } else { "Preparación inicial" });
                     ui.label(if update {
@@ -748,7 +788,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new("Descargar").strong()).clicked() {
-                            action = Some(DialogAction::StartInstall(update));
+                            action = Some(DialogAction::StartInstall(kind));
                         }
                         if ui.button(if update { "Cancelar" } else { "Ahora no" }).clicked() {
                             action = Some(DialogAction::Close);
@@ -821,7 +861,7 @@ impl App {
 
         match action {
             Some(DialogAction::Close) => self.dialog = Dialog::None,
-            Some(DialogAction::StartInstall(update)) => self.start_install(ctx, update),
+            Some(DialogAction::StartInstall(kind)) => self.start_install(ctx, kind),
             Some(DialogAction::Quit) => {
                 self.cancel_download();
                 self.allow_close = true;
@@ -878,32 +918,35 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(8.0);
 }
 
-/// Combo con "Mejor calidad" (None) arriba y los formatos debajo.
+fn missing_tools() -> Problem {
+    Problem { can_update: true, ..Problem::from("Faltan programas que la app necesita.") }
+}
+
+/// Muestra el error. Devuelve `true` si se pidió actualizar y reintentar.
+fn problem_ui(ui: &mut egui::Ui, problem: &Problem) -> bool {
+    ui.label(RichText::new(&problem.text).color(ui.visuals().error_fg_color));
+    problem.can_update && ui.button("Actualizar y reintentar").clicked()
+}
+
+/// Combo con las opciones generales arriba y los formatos debajo.
 fn quality_combo<T>(
     ui: &mut egui::Ui,
     id: &str,
-    choice: &mut Option<String>,
+    choice: &mut Quality,
+    presets: &[(Quality, String)],
     items: &[T],
     labels: &[String],
-    best: Option<String>,
     id_of: impl Fn(&T) -> &str,
 ) {
-    let best_text = match best {
-        Some(b) => format!("Mejor calidad ({b})"),
-        None => "Mejor calidad disponible".into(),
-    };
-    let selected = choice
-        .as_deref()
-        .and_then(|c| items.iter().position(|f| id_of(f) == c))
-        .map(|i| labels[i].clone())
-        .unwrap_or_else(|| best_text.clone());
+    let formats = items.iter().zip(labels).map(|(f, l)| (Quality::Format(id_of(f).into()), l.clone()));
+    let options: Vec<_> = presets.iter().cloned().chain(formats).collect();
+    let selected = options.iter().find(|(q, _)| q == choice).unwrap_or(&options[0]).1.clone();
     egui::ComboBox::from_id_salt(id)
         .width(COMBO_WIDTH)
         .selected_text(selected)
         .show_ui(ui, |ui| {
-            ui.selectable_value(choice, None, best_text);
-            for (item, label) in items.iter().zip(labels) {
-                ui.selectable_value(choice, Some(id_of(item).to_string()), label);
+            for (quality, label) in options {
+                ui.selectable_value(choice, quality, label);
             }
         });
 }
@@ -911,15 +954,18 @@ fn quality_combo<T>(
 fn target<'a>(
     mode: Mode,
     info: &'a MediaInfo,
-    video_choice: &Option<String>,
-    audio_choice: &Option<String>,
+    video_choice: &Quality,
+    audio_choice: &Quality,
     container: Container,
     audio_output: AudioOut,
 ) -> Target<'a> {
     match mode {
         Mode::Video => Target::Video {
             format: pick(&info.video, video_choice, |f: &VideoFormat| &f.id)
-                .or_else(|| ytdlp::best_video(&info.video, container)),
+                .or_else(|| match video_choice {
+                    Quality::Recommended => ytdlp::recommended_video(&info.video, container),
+                    _ => ytdlp::best_video(&info.video, container),
+                }),
             container,
         },
         Mode::Audio => Target::Audio {
@@ -930,8 +976,8 @@ fn target<'a>(
     }
 }
 
-fn pick<'a, T>(items: &'a [T], choice: &Option<String>, id_of: impl Fn(&T) -> &str) -> Option<&'a T> {
-    let c = choice.as_deref()?;
+fn pick<'a, T>(items: &'a [T], choice: &Quality, id_of: impl Fn(&T) -> &str) -> Option<&'a T> {
+    let Quality::Format(c) = choice else { return None };
     items.iter().find(|f| id_of(f) == c)
 }
 
@@ -949,8 +995,8 @@ fn hint_for(t: &Target, info: &MediaInfo) -> (String, bool) {
             true,
         ),
         Target::Video { format: Some(f), .. } if ytdlp::codec_name(&f.vcodec) == "AV1" => (
-            "Se guarda sin recodificar. AV1 comprime mejor que VP9 y H.264, pero en PCs de antes de 2020 puede trabarse al reproducir (VLC o mpv lo manejan mejor).".into(),
-            false,
+            "Este video viene en AV1: puede no abrirse en algunos reproductores o trabarse en PCs de antes de 2020. VLC lo reproduce bien.".into(),
+            true,
         ),
         Target::Video { .. } => ("Se guarda sin recodificar: misma calidad que la fuente.".into(), false),
         Target::Audio { format: None, .. } if info.audio.is_empty() => {
@@ -1021,7 +1067,7 @@ mod tests {
             ("recodificar", |a| {
                 a.analysis = ready();
                 a.container = Container::Webm;
-                a.video_choice = Some("299".into());
+                a.video_choice = Quality::Format("299".into());
             }),
             ("audio", |a| {
                 a.analysis = ready();
@@ -1031,7 +1077,15 @@ mod tests {
                 a.analysis = ready();
                 a.download = Some(downloading());
             }),
-            ("instalar", |a| a.dialog = Dialog::AskInstall { update: false }),
+            ("mejor", |a| {
+                a.analysis = ready();
+                a.video_choice = Quality::Best;
+            }),
+            ("error", |a| {
+                a.url = "https://example.org".into();
+                a.analysis = Analysis::Failed(ytdlp::explain_error("algo cambió"));
+            }),
+            ("instalar", |a| a.dialog = Dialog::AskInstall(Install::First)),
             ("ayuda", |a| a.dialog = Dialog::CookieHelp),
         ]
     }

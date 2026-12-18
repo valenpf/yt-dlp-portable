@@ -154,6 +154,7 @@ fn has_codec(codec: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoFormat {
     pub id: String,
+    /// Lado más corto: un video vertical de 1080x1920 también es 1080p.
     pub height: u32,
     pub fps: f64,
     pub vcodec: String,
@@ -212,7 +213,7 @@ pub fn parse_info(json: &str) -> Result<MediaInfo, String> {
                 let range = text("dynamic_range");
                 video.push(VideoFormat {
                     id: text("format_id"),
-                    height: height as u32,
+                    height: num("width").map_or(height, |w| w.min(height)) as u32,
                     fps: num("fps").unwrap_or(0.0),
                     vcodec,
                     acodec,
@@ -274,6 +275,22 @@ pub fn best_video(formats: &[VideoFormat], container: Container) -> Option<&Vide
         };
         key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
     })
+}
+
+/// Para reproducir en cualquier lado: hasta 1080p y, si lo hay con calidad razonable, H.264.
+pub fn recommended_video(formats: &[VideoFormat], container: Container) -> Option<&VideoFormat> {
+    let best_of = |keep: &dyn Fn(&VideoFormat) -> bool| {
+        let list = formats.iter().filter(|f| f.height <= 1080 && container.accepts_video(&f.vcodec) && keep(f));
+        list.max_by(|a, b| {
+            let key = |f: &VideoFormat| (f.height, f.fps, codec_rank(&f.vcodec), f.tbr);
+            key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    };
+    let any = best_of(&|_| true);
+    best_of(&|f| codec_name(&f.vcodec) == "H.264")
+        .filter(|h| h.height >= 720 || any.is_some_and(|a| h.height >= a.height))
+        .or(any)
+        .or_else(|| best_video(formats, container))
 }
 
 /// Mayor bitrate; entre parecidos, la que se puede copiar sin convertir.
@@ -581,6 +598,42 @@ pub fn error_summary(stderr: &str) -> String {
     }
 }
 
+/// Un error explicado para quien usa la app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Problem {
+    pub text: String,
+    /// Suele arreglarse actualizando yt-dlp.
+    pub can_update: bool,
+    /// Mensaje original, para el registro.
+    pub detail: String,
+}
+
+impl<T: Into<String>> From<T> for Problem {
+    fn from(text: T) -> Self {
+        Problem { text: text.into(), ..Default::default() }
+    }
+}
+
+/// Traduce un error de yt-dlp a qué pasó y qué hacer.
+pub fn explain_error(raw: &str) -> Problem {
+    let known: [(&[&str], &str); 7] = [
+        (&["cookie database", "cookies database", "decrypt"], "No se pudieron leer las cookies de ese navegador. Probá con Firefox o con un archivo cookies.txt."),
+        (&["private video", "video unavailable", "video is unavailable", "in your country", "has been removed", "no longer available"], "El video no está disponible: puede estar borrado, ser privado o estar bloqueado en tu país."),
+        (&["sign in", "log in", "login", "members-only"], "El sitio pide iniciar sesión para ver este video. En «Opciones avanzadas», elegí en Cookies el navegador donde tenés tu cuenta abierta."),
+        (&["unsupported url", "is not a valid url"], "Ese enlace no lleva a un video que se pueda descargar. Abrí el video y copiá su enlace."),
+        (&["getaddrinfo", "failed to resolve", "timed out", "connection"], "No se pudo conectar. Revisá que haya internet y probá de nuevo."),
+        (&["no space left"], "No hay espacio suficiente en el disco."),
+        (&["permission denied", "access is denied"], "No se pudo guardar en esa carpeta. Elegí otra en «Guardar en»."),
+    ];
+    let lower = raw.to_lowercase();
+    let text = known.iter().find(|(keys, _)| keys.iter().any(|k| lower.contains(k))).map(|(_, text)| *text);
+    Problem {
+        can_update: text.is_none(),
+        text: text.unwrap_or("No se pudo descargar. Los sitios cambian seguido y suele arreglarse actualizando.").into(),
+        detail: raw.into(),
+    }
+}
+
 /// Primera línea con texto, sin espacios alrededor.
 pub fn first_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|l| !l.is_empty())
@@ -678,6 +731,34 @@ mod tests {
         // Los fps pesan más que el códec.
         let list = [f("vp9", "vp9", 60.0, 4000.0), f("av1", "av01", 30.0, 1500.0)];
         assert_eq!(best_video(&list, Container::Mkv).unwrap().id, "vp9");
+    }
+
+    #[test]
+    fn recommended_is_h264_up_to_1080p() {
+        let f = |id: &str, width: u32, height: u32, vcodec: &str| format!(
+            r#"{{"format_id": "{id}", "width": {width}, "height": {height}, "vcodec": "{vcodec}", "acodec": "none"}}"#
+        );
+        let pick = |formats: &[String], c| {
+            let info = parse_info(&format!(r#"{{"formats": [{}]}}"#, formats.join(","))).unwrap();
+            recommended_video(&info.video, c).unwrap().id.clone()
+        };
+        let list = [f("4k", 3840, 2160, "av01"), f("av1", 1920, 1080, "av01"), f("avc", 1920, 1080, "avc1")];
+        assert_eq!(pick(&list, Container::Mp4), "avc");
+        assert_eq!(pick(&list, Container::Webm), "av1"); // H.264 obligaría a recodificar.
+        assert_eq!(pick(&[f("vert", 1080, 1920, "avc1"), f("chico", 608, 1080, "avc1")], Container::Mp4), "vert");
+        // H.264 solo en baja: mejor otro códec. Nada hasta 1080p: lo que haya.
+        assert_eq!(pick(&[f("360", 640, 360, "avc1"), f("vp9", 1920, 1080, "vp9")], Container::Mp4), "vp9");
+        assert_eq!(pick(&list[..1], Container::Mp4), "4k");
+    }
+
+    #[test]
+    fn explains_errors() {
+        let private = explain_error("[youtube] x: Private video. Sign in if you've been granted access");
+        assert!(private.text.contains("no está disponible") && !private.can_update);
+        let login = explain_error("Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication");
+        assert!(login.text.contains("iniciar sesión"));
+        let unknown = explain_error("[youtube] x: Requested format is not available");
+        assert!(unknown.can_update && unknown.detail.contains("Requested format"));
     }
 
     #[test]

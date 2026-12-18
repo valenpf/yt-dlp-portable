@@ -17,11 +17,13 @@ pub fn data_dir() -> PathBuf {
         .join(DATA_DIR_NAME)
 }
 
-/// Solo se guardan rutas relativas a la carpeta de datos: nada de cookies ni rutas externas.
+/// `output` es relativa si está en la carpeta de datos, así sobrevive a mover la app. Nunca se guardan cookies.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub output: Option<String>,
+    /// "Mejor calidad" en vez de "Recomendada".
+    pub best_quality: bool,
     pub mode: Mode,
     pub container: Container,
     pub audio_output: AudioOut,
@@ -61,6 +63,12 @@ pub fn relative_inside(base: &Path, path: &Path) -> Option<PathBuf> {
         .then_some(relative)
 }
 
+/// Carpeta de descargas guardada. Una externa solo vale si todavía existe en esta PC.
+pub fn resolve_output(base: &Path, saved: &str) -> Option<PathBuf> {
+    let external = Path::new(saved);
+    resolve_inside(base, saved).or_else(|| (external.is_absolute() && external.is_dir()).then(|| external.into()))
+}
+
 /// Inversa de [`relative_inside`]; rechaza rutas que salgan de `base`.
 pub fn resolve_inside(base: &Path, relative: &str) -> Option<PathBuf> {
     let rel = Path::new(relative);
@@ -96,12 +104,23 @@ mod tests {
     }
 
     #[test]
+    fn external_output_needs_to_exist() {
+        let base = Path::new(r"C:\data");
+        let temp = std::env::temp_dir();
+        assert_eq!(resolve_output(base, temp.to_str().unwrap()), Some(temp.clone()));
+        assert_eq!(resolve_output(base, temp.join("no-existe-ytp").to_str().unwrap()), None);
+        assert_eq!(resolve_output(base, "Downloads"), Some(base.join("Downloads")));
+        assert_eq!(resolve_output(base, r"..\afuera"), None);
+    }
+
+    #[test]
     fn settings_roundtrip_without_local_data() {
         let dir = std::env::temp_dir().join(format!("ytp-settings-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let s = Settings {
             output: Some("Downloads".into()),
+            best_quality: true,
             mode: Mode::Audio,
             container: Container::Mkv,
             audio_output: AudioOut::Flac,

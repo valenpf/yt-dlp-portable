@@ -97,23 +97,28 @@ struct Asset {
 }
 
 /// Descarga y verifica todo en una carpeta temporal; solo reemplaza las
-/// herramientas si los tres paquetes llegaron bien.
-pub fn install(paths: &ToolPaths, data_dir: &Path, report: &dyn Fn(InstallEvent)) -> Result<(), String> {
+/// herramientas si todos los paquetes llegaron bien.
+pub fn install(paths: &ToolPaths, data_dir: &Path, only_yt_dlp: bool, report: &dyn Fn(InstallEvent)) -> Result<(), String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let temp = data_dir.join(format!("tmp-{nanos}"));
-    let result = install_into(&temp, paths, report);
+    let result = install_into(&temp, paths, if only_yt_dlp { &PACKAGES[..1] } else { &PACKAGES }, report);
     let _ = fs::remove_dir_all(&temp);
     result
 }
 
-fn install_into(temp: &Path, paths: &ToolPaths, report: &dyn Fn(InstallEvent)) -> Result<(), String> {
+fn install_into(
+    temp: &Path,
+    paths: &ToolPaths,
+    packages: &[Package],
+    report: &dyn Fn(InstallEvent),
+) -> Result<(), String> {
     fs::create_dir_all(temp).map_err(|e| format!("No se pudo crear la carpeta temporal: {e}"))?;
     let agent = agent();
 
-    for pkg in &PACKAGES {
+    for pkg in packages {
         report(InstallEvent::Status(format!("Consultando {}…", pkg.repo)));
         report(InstallEvent::Progress(None));
         let api = format!("https://api.github.com/repos/{}/releases/{}", pkg.repo, pkg.release);
@@ -150,7 +155,7 @@ fn install_into(temp: &Path, paths: &ToolPaths, report: &dyn Fn(InstallEvent)) -
     }
 
     fs::create_dir_all(&paths.dir).map_err(|e| format!("No se pudo crear la carpeta tools: {e}"))?;
-    for pkg in &PACKAGES {
+    for pkg in packages {
         for name in pkg.names {
             fs::rename(temp.join(name), paths.dir.join(name))
                 .map_err(|e| format!("No se pudo reemplazar {name}: {e}"))?;
