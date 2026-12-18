@@ -20,3 +20,29 @@ jobs:
           name: YT-DLP-Portable-x64
           path: dist/YT-DLP-Portable.exe
           if-no-files-found: error
+
+  rust:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probar
+        run: cargo test --locked
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Probar el exe sin red
+        shell: powershell
+        run: |
+          $p = Start-Process target\release\YT-DLP-Portable.exe -ArgumentList '--self-test' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Fallo --self-test' }
+          if (!(Test-Path 'target\release\YT-DLP Portable Data\Downloads')) { throw 'Falta Downloads' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YT-DLP-Portable-Rust-x64
+          path: rust/target/release/YT-DLP-Portable.exe
+          if-no-files-found: error

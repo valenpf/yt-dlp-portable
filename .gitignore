@@ -12,3 +12,4 @@ settings.json
 *.p12
 *cookie*.txt
 *.bundle
+/rust/target/

@@ -1,0 +1,23 @@
+[package]
+name = "yt-dlp-portable"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "gzip"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+
+[[bin]]
+name = "YT-DLP-Portable"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

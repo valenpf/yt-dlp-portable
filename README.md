@@ -33,3 +33,21 @@ En Windows PowerShell 5.1, desde la raíz del repositorio, con el compilador de 
 El lanzador en `src/Launcher.cs` carga la interfaz de `src/app.ps1` en memoria. El resultado es `dist/YT-DLP-Portable.exe` sin firma. También podés descargarlo desde **Actions → Windows → Artifacts** tras una ejecución exitosa.
 
 Las pruebas verifican el inicio, el traslado, los formatos y las preferencias sin descargar contenido. Antes de publicar, probá la preparación inicial, una descarga de cada tipo y la cancelación en Windows.
+
+## Versión en Rust (en desarrollo)
+
+La carpeta `rust/` reescribe la interfaz como un ejecutable nativo, sin PowerShell ni .NET. Usa [egui](https://github.com/emilk/egui) y conserva la misma carpeta portable y la descarga verificada de herramientas. Además:
+
+- Ofrece **Mejor calidad** por defecto y muestra calidades legibles, como `1080p60 · VP9 · 245,3 MB`.
+- Cambia el contenedor sin recodificar cuando el códec lo permite, y avisa cuando hace falta recodificar.
+- Analiza y descarga en segundo plano: la ventana no se congela.
+- Muestra velocidad y tiempo restante.
+
+Requiere Rust y las Build Tools de Visual Studio con la carga de trabajo **Desarrollo para el escritorio con C++**. Desde `rust/`:
+
+```powershell
+cargo test
+cargo build --release
+```
+
+El resultado es `rust/target/release/YT-DLP-Portable.exe`. GitHub Actions también lo publica en **Artifacts** como `YT-DLP-Portable-Rust-x64`.
