@@ -1,0 +1,14 @@
+/dist/
+YT-DLP Portable Data/
+Downloads/
+tools/
+settings.json
+*.exe
+*.log
+*.part
+*.pfx
+*.pem
+*.key
+*.p12
+*cookie*.txt
+*.bundle
