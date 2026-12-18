@@ -922,6 +922,10 @@ fn hint_for(t: &Target, info: &MediaInfo) -> (String, bool) {
             ),
             true,
         ),
+        Target::Video { format: Some(f), .. } if ytdlp::codec_name(&f.vcodec) == "AV1" => (
+            "Se guarda sin recodificar. AV1 comprime mejor que VP9 y H.264, pero en PCs de antes de 2020 puede trabarse al reproducir (VLC o mpv lo manejan mejor).".into(),
+            false,
+        ),
         Target::Video { .. } => ("Se guarda sin recodificar: misma calidad que la fuente.".into(), false),
         Target::Audio { format: None, .. } if info.audio.is_empty() => {
             ("No hay una pista de audio separada; se extrae del video.".into(), false)

@@ -234,9 +234,8 @@ pub fn parse_info(json: &str) -> Result<MediaInfo, String> {
     }
 
     video.sort_by(|a, b| {
-        (b.height, b.fps, b.tbr)
-            .partial_cmp(&(a.height, a.fps, a.tbr))
-            .unwrap_or(std::cmp::Ordering::Equal)
+        let key = |f: &VideoFormat| (f.height, f.fps, f.hdr, codec_rank(&f.vcodec), f.tbr);
+        key(b).partial_cmp(&key(a)).unwrap_or(std::cmp::Ordering::Equal)
     });
     audio.sort_by(|a, b| b.abr.total_cmp(&a.abr));
 
@@ -252,11 +251,27 @@ pub fn parse_info(json: &str) -> Result<MediaInfo, String> {
     })
 }
 
-/// Mayor resolución disponible; entre iguales, la que entra en el contenedor sin recodificar.
+/// Preferencia de códec de yt-dlp: AV1 > VP9 > H.265 > H.264 > VP8.
+/// El bitrate no sirve para comparar códecs distintos: AV1 logra la misma
+/// calidad con bastante menos.
+pub fn codec_rank(vcodec: &str) -> u8 {
+    let c = vcodec.to_ascii_lowercase();
+    let order: [&[&str]; 5] = [&["vp8"], &["avc", "h264"], &["hev", "hvc", "h265"], &["vp09", "vp9"], &["av01", "av1"]];
+    order
+        .iter()
+        .position(|prefixes| prefixes.iter().any(|p| c.starts_with(p)))
+        .map_or(0, |i| i as u8 + 1)
+}
+
+/// Mayor resolución disponible. Entre iguales, como el orden por defecto de
+/// yt-dlp (fps, HDR, códec, bitrate), pero antes que nada la que entra en el
+/// contenedor sin recodificar.
 pub fn best_video(formats: &[VideoFormat], container: Container) -> Option<&VideoFormat> {
     let top = formats.iter().map(|f| f.height).max()?;
     formats.iter().filter(|f| f.height == top).max_by(|a, b| {
-        let key = |f: &VideoFormat| (container.accepts_video(&f.vcodec) as u8, f.fps, f.tbr);
+        let key = |f: &VideoFormat| {
+            (container.accepts_video(&f.vcodec), f.fps, f.hdr, codec_rank(&f.vcodec), f.tbr)
+        };
         key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
     })
 }
@@ -606,6 +621,10 @@ mod tests {
         ]
     }"#;
 
+    fn h264(info: &MediaInfo) -> &VideoFormat {
+        info.video.iter().find(|f| f.id == "137").unwrap()
+    }
+
     fn env<'a>(cookies: &'a Cookies) -> Env<'a> {
         Env { deno: None, ffmpeg_dir: Some(Path::new(r"C:\data\tools")), cookies }
     }
@@ -616,7 +635,7 @@ mod tests {
         assert_eq!(info.title, "Prueba");
         assert_eq!(info.uploader.as_deref(), Some("Canal"));
         let ids: Vec<_> = info.video.iter().map(|f| f.id.as_str()).collect();
-        assert_eq!(ids, ["137", "248", "18"]);
+        assert_eq!(ids, ["248", "137", "18"]);
         let ids: Vec<_> = info.audio.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["251", "140"]);
         assert!(info.video[2].has_audio());
@@ -631,7 +650,29 @@ mod tests {
     fn best_video_prefers_compatible_codec() {
         let info = parse_info(SAMPLE).unwrap();
         assert_eq!(best_video(&info.video, Container::Webm).unwrap().id, "248");
-        assert_eq!(best_video(&info.video, Container::Mp4).unwrap().id, "137");
+        assert_eq!(best_video(&info.video, Container::Mp4).unwrap().id, "248");
+    }
+
+    #[test]
+    fn best_video_follows_yt_dlp_codec_order() {
+        let f = |id: &str, vcodec: &str, fps: f64, tbr: f64| VideoFormat {
+            id: id.into(),
+            height: 1080,
+            fps,
+            vcodec: vcodec.into(),
+            acodec: "none".into(),
+            ext: "mp4".into(),
+            size: None,
+            tbr,
+            hdr: false,
+        };
+        // Más bitrate no gana: AV1 > VP9 > H.264.
+        let list = [f("vp9", "vp09.00.40.08", 60.0, 4000.0), f("av1", "av01.0.09M.08", 60.0, 1500.0), f("avc", "avc1.64002a", 60.0, 3000.0)];
+        assert_eq!(best_video(&list, Container::Mp4).unwrap().id, "av1");
+        assert_eq!(best_video(&list, Container::Webm).unwrap().id, "av1");
+        // Los fps pesan más que el códec.
+        let list = [f("vp9", "vp9", 60.0, 4000.0), f("av1", "av01", 30.0, 1500.0)];
+        assert_eq!(best_video(&list, Container::Mkv).unwrap().id, "vp9");
     }
 
     #[test]
@@ -650,14 +691,14 @@ mod tests {
         twins[1] = twins[0].clone();
         twins[1].id = "999".into();
         let labels = unique_labels(&twins, video_label, |f| &f.id);
-        assert!(labels[0].ends_with("#137") && labels[1].ends_with("#999"));
+        assert!(labels[0].ends_with("#248") && labels[1].ends_with("#999"));
     }
 
     #[test]
     fn mp4_download_remuxes_and_keeps_url_last() {
         let info = parse_info(SAMPLE).unwrap();
         let cookies = Cookies::None;
-        let target = Target::Video { format: Some(&info.video[0]), container: Container::Mp4 };
+        let target = Target::Video { format: Some(h264(&info)), container: Container::Mp4 };
         let a = download_args(&env(&cookies), "https://x.org/?a=1&b=2", Path::new(r"C:\out"), &target);
         assert!(a.windows(2).any(|w| w == ["-f", "137+ba[ext=m4a]/137+ba"]));
         assert!(a.windows(2).any(|w| w == ["--remux-video", "mp4"]));
@@ -670,7 +711,7 @@ mod tests {
     fn webm_with_h264_needs_recode() {
         let info = parse_info(SAMPLE).unwrap();
         let cookies = Cookies::None;
-        let target = Target::Video { format: Some(&info.video[0]), container: Container::Webm };
+        let target = Target::Video { format: Some(h264(&info)), container: Container::Webm };
         assert!(target.needs_recode());
         let a = download_args(&env(&cookies), "https://x.org", Path::new("out"), &target);
         assert!(a.windows(2).any(|w| w == ["--recode-video", "webm"]));

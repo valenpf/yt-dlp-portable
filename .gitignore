@@ -1,4 +1,3 @@
-/dist/
 YT-DLP Portable Data/
 Downloads/
 tools/
@@ -12,4 +11,4 @@ settings.json
 *.p12
 *cookie*.txt
 *.bundle
-/rust/target/
+/target/

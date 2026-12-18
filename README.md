@@ -1,53 +1,39 @@
 # YT-DLP Portable
 
-Interfaz en español para [yt-dlp](https://github.com/yt-dlp/yt-dlp) en Windows 10 y 11 x64. Muestra las calidades que ofrece cada enlace y la extensión final antes de descargar.
+Interfaz en español para [yt-dlp](https://github.com/yt-dlp/yt-dlp) en Windows 10 y 11 x64. Es un solo ejecutable nativo: no necesita instalar Python, .NET ni permisos de administrador.
 
 ## Uso
 
-1. Guardá `YT-DLP-Portable.exe` en una carpeta con permiso de escritura. En el primer inicio te pide autorización para descargar [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases), [FFmpeg y ffprobe](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) y [Deno](https://github.com/denoland/deno/releases). Comprueba los SHA-256 publicados por GitHub.
-2. Pegá un enlace individual. Si requiere sesión, elegí el navegador o un archivo Netscape `cookies.txt` antes de pulsar **Analizar**. **Ayuda** explica cómo exportarlo. El archivo permite acceder a tu sesión. Mantenelo fuera del repositorio.
-3. Elegí video o audio, calidad de origen, formato final y carpeta. Pulsá **Descargar**.
+1. Guardá `YT-DLP-Portable.exe` en una carpeta con permiso de escritura. En el primer inicio te pide autorización para descargar [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases), [FFmpeg y ffprobe](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest) y [Deno](https://github.com/denoland/deno/releases). Comprueba los SHA-256 publicados por GitHub antes de instalarlos.
+2. Pegá un enlace individual y pulsá **Analizar**. Si el sitio pide iniciar sesión, elegí antes el navegador (Firefox, Zen, Chrome, Edge…) o un archivo Netscape `cookies.txt`. **¿Cuándo hacen falta?** explica cómo exportarlo. El archivo da acceso a tu sesión: mantenelo fuera del repositorio.
+3. Elegí video o solo audio, la calidad, el formato final y la carpeta. Pulsá **Descargar**.
 
 | Modo | Salidas |
 | --- | --- |
 | Video con audio | MP4, MKV, WebM |
 | Solo audio | MP3, M4A, Opus, FLAC, WAV u original |
 
-El modo audio requiere una pista independiente. El tamaño mostrado corresponde a la fuente. Combinar pistas o convertirlas puede cambiarlo.
+**Mejor calidad** elige la mayor resolución y, entre iguales, sigue el orden de yt-dlp: fps, HDR y después códec (AV1 > VP9 > H.265 > H.264). El tamaño no sirve para comparar códecs: AV1 logra una calidad parecida con bastante menos espacio, aunque en PCs viejas puede trabarse al reproducir.
+
+Cuando el códec entra en el formato elegido, el video se guarda sin recodificar. Si no entra, la app avisa antes de descargar: recodificar tarda y pierde algo de calidad, y con MKV se evita. El tamaño mostrado corresponde a la fuente.
 
 ## Portabilidad
 
-Mové el EXE junto con `YT-DLP Portable Data`. Esa carpeta contiene las herramientas, las preferencias, la caché de Deno y las descargas predeterminadas. Las carpetas externas y la selección de cookies duran una sesión. **Actualizar** reemplaza las herramientas, no la interfaz.
-
-Requiere Windows PowerShell 5.1 y .NET Framework 4.8. No necesita instalar Python ni tener permisos de administrador. Windows y el navegador pueden conservar sus propios temporales e historial.
+Mové el EXE junto con `YT-DLP Portable Data`. Esa carpeta contiene las herramientas, las preferencias, la caché de Deno y las descargas predeterminadas. Las carpetas externas y la selección de cookies no se guardan. **Actualizar herramientas** reemplaza yt-dlp, FFmpeg y Deno, no la interfaz.
 
 ## Compilar y probar
 
-En Windows PowerShell 5.1, desde la raíz del repositorio, con el compilador de .NET Framework disponible:
-
-```powershell
-.\build.ps1
-.\tests\check.ps1
-```
-
-El lanzador en `src/Launcher.cs` carga la interfaz de `src/app.ps1` en memoria. El resultado es `dist/YT-DLP-Portable.exe` sin firma. También podés descargarlo desde **Actions → Windows → Artifacts** tras una ejecución exitosa.
-
-Las pruebas verifican el inicio, el traslado, los formatos y las preferencias sin descargar contenido. Antes de publicar, probá la preparación inicial, una descarga de cada tipo y la cancelación en Windows.
-
-## Versión en Rust (en desarrollo)
-
-La carpeta `rust/` reescribe la interfaz como un ejecutable nativo, sin PowerShell ni .NET. Usa [egui](https://github.com/emilk/egui) y conserva la misma carpeta portable y la descarga verificada de herramientas. Además:
-
-- Ofrece **Mejor calidad** por defecto y muestra calidades legibles, como `1080p60 · VP9 · 245,3 MB`.
-- Cambia el contenedor sin recodificar cuando el códec lo permite, y avisa cuando hace falta recodificar.
-- Analiza y descarga en segundo plano: la ventana no se congela.
-- Muestra velocidad y tiempo restante.
-
-Requiere Rust y las Build Tools de Visual Studio con la carga de trabajo **Desarrollo para el escritorio con C++**. Desde `rust/`:
+Requiere [Rust](https://rustup.rs) y las Build Tools de Visual Studio con la carga de trabajo **Desarrollo para el escritorio con C++**. Desde la raíz del repositorio, en PowerShell:
 
 ```powershell
 cargo test
 cargo build --release
 ```
 
-El resultado es `rust/target/release/YT-DLP-Portable.exe`. GitHub Actions también lo publica en **Artifacts** como `YT-DLP-Portable-Rust-x64`.
+El resultado es `target/release/YT-DLP-Portable.exe`, sin firma. GitHub Actions lo compila en cada push y lo publica en **Actions → Windows → Artifacts** como `YT-DLP-Portable-x64`.
+
+Los tests cubren la lectura de formatos, la elección de calidad, los argumentos de yt-dlp y las preferencias, sin descargar contenido. Antes de publicar una versión, probá en Windows la preparación inicial, una descarga de cada tipo y la cancelación.
+
+## Licencia
+
+[GPL-3.0](LICENSE).
